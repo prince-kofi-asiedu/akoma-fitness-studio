@@ -1,28 +1,7 @@
--- =====================================================================
--- Akoma Fitness Studio: seed data
--- Loads class_bookings.csv, plans.csv and plan_changes.csv (embedded below
--- as raw rows) into the akoma schema created by 01_schema.sql.
---
--- Run:  psql -d akoma -v ON_ERROR_STOP=1 -f 02_seed.sql
+-- Akoma Fitness Studio seed: loads the three CSV files, embedded below as raw rows.
 -- Safe to re-run: it empties the akoma tables first.
 --
--- Cleaning rules applied (each one is marked in the SQL below):
---   R1  Emails are lower-cased, so KWAME.O@example.com is Kwame Owusu.
---   R2  A member booked twice into the same session keeps the earliest
---       booking only (source booking 95 duplicates booking 6).
---   R3  The plan stored on each booking is the plan the member was on at the
---       time of the class, worked out from plan_changes.csv -- NOT the
---       current_plan column of the bookings file, which is the plan at export.
---       A change dated D applies to classes from the start of day D.
---   R4  Sessions booked past capacity keep their earliest bookings (lowest
---       source booking_id) up to capacity; the rest are not loaded
---       (Strength, 2025-02-07 12:00 has 9 bookings for 8 places).
---   R5  "changed_by" labels become employees: "Front desk (Esi)" is Esi with
---       role Front desk; "Owner" has no name in the data, so the employee is
---       stored as "Owner (name not recorded)" -- rename once known.
---   R6  Source booking_ids are kept, so the database matches the spreadsheet.
--- Rows not loaded are kept in staging.rejected_booking with the reason.
--- =====================================================================
+--   psql -d akoma -v ON_ERROR_STOP=1 -f 02_seed.sql
 
 BEGIN;
 
@@ -34,9 +13,6 @@ TRUNCATE class_booking, class_session, class_type, trainer,
          employee_history, employee, role
 RESTART IDENTITY CASCADE;
 
--- ---------------------------------------------------------------------
--- 1. Raw rows exactly as they appear in the CSV files
--- ---------------------------------------------------------------------
 DROP SCHEMA IF EXISTS staging CASCADE;
 CREATE SCHEMA staging;
 
@@ -161,11 +137,10 @@ INSERT INTO staging.raw_plan_change (member_email, old_plan, new_plan, changed_o
     ('yaa.b@example.com', 'MONTHLY', 'CLASS_PACK', '2025-02-14', 'Owner'),
     ('akosua.m@example.com', 'CLASS_PACK', 'MONTHLY', '2025-01-25', 'Front desk (Esi)');
 
--- Typed, cleaned view of the bookings file (R1)
 CREATE VIEW staging.booking AS
 SELECT booking_id::integer              AS source_booking_id,
        btrim(member_name)               AS member_name,
-       lower(btrim(member_email))       AS member_email,     -- R1
+       lower(btrim(member_email))       AS member_email,
        btrim(member_phone)              AS member_phone,
        btrim(current_plan)              AS current_plan,
        btrim(class_name)                AS class_name,
@@ -175,8 +150,7 @@ SELECT booking_id::integer              AS source_booking_id,
        NULLIF(btrim(member_notes), '')  AS member_notes
 FROM staging.raw_booking;
 
--- Stop if one member appears with conflicting details, or one session
--- with conflicting capacities: the load would otherwise pick one silently.
+-- Stop on conflicting member details or capacities instead of picking one silently.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM staging.booking GROUP BY member_email
@@ -190,9 +164,6 @@ BEGIN
     END IF;
 END $$;
 
--- ---------------------------------------------------------------------
--- 2. Staff (R5)
--- ---------------------------------------------------------------------
 CREATE VIEW staging.staff AS
 SELECT DISTINCT
        btrim(changed_by)                                              AS label,
@@ -211,17 +182,11 @@ ORDER BY s.employee_name;
 
 -- plan_history stays empty: plans.csv gives no date the prices started.
 
--- ---------------------------------------------------------------------
--- 3. Plans
--- ---------------------------------------------------------------------
 INSERT INTO plan (plan_name, price_ghs, billing)
 SELECT btrim(plan), price_ghs::numeric(10,2), btrim(billing)
 FROM staging.raw_plan
 ORDER BY price_ghs::numeric DESC;
 
--- ---------------------------------------------------------------------
--- 4. Members (one row per lower-cased email)
--- ---------------------------------------------------------------------
 INSERT INTO member (member_name, member_email, member_phone, current_plan, member_notes)
 SELECT DISTINCT ON (b.member_email)
        b.member_name, b.member_email, b.member_phone, p.plan_id, b.member_notes
@@ -239,7 +204,6 @@ JOIN staging.staff s ON s.label    = btrim(c.changed_by)
 JOIN employee e  ON e.employee_name = s.employee_name
 ORDER BY c.changed_on::date;
 
--- Every plan change must have matched a member, plan and employee.
 DO $$
 BEGIN
     IF (SELECT count(*) FROM member_plan_changes) <> (SELECT count(*) FROM staging.raw_plan_change) THEN
@@ -255,9 +219,6 @@ JOIN member_plan_changes c ON c.changed_by = e.employee_id
 GROUP BY e.employee_id, e.role_id
 ORDER BY e.employee_id;
 
--- ---------------------------------------------------------------------
--- 5. Trainers, class types, sessions
--- ---------------------------------------------------------------------
 INSERT INTO trainer (trainer_name)
 SELECT DISTINCT trainer FROM staging.booking ORDER BY trainer;
 
@@ -271,13 +232,9 @@ JOIN class_type ct ON ct.class_name   = b.class_name
 JOIN trainer    t  ON t.trainer_name  = b.trainer
 ORDER BY b.class_datetime;
 
--- ---------------------------------------------------------------------
--- 6. Bookings
--- ---------------------------------------------------------------------
 CREATE VIEW staging.booking_linked AS
 SELECT b.source_booking_id, b.member_email, b.class_name, b.class_datetime,
        m.member_id, m.current_plan, s.class_session_id, s.class_capacity,
-       -- R2: number each member's rows within a session
        row_number() OVER w                     AS copy_no,
        first_value(b.source_booking_id) OVER w AS first_booking_id
 FROM staging.booking b
@@ -291,10 +248,10 @@ WINDOW w AS (PARTITION BY m.member_id, s.class_session_id ORDER BY b.source_book
 
 CREATE VIEW staging.booking_resolved AS
 SELECT l.*,
-       -- R4: first come, first served within each session
+       -- first come, first served by source booking id
        row_number() OVER (PARTITION BY l.class_session_id
                           ORDER BY l.source_booking_id) AS place_no,
-       -- R3: plan in force on the day of the class
+       -- plan in force on the class date, not the export's current_plan
        coalesce(
            (SELECT c.new_plan FROM member_plan_changes c
              WHERE c.member_id = l.member_id
@@ -308,8 +265,7 @@ SELECT l.*,
 FROM staging.booking_linked l
 WHERE l.copy_no = 1;
 
--- R6: keep source booking ids. The capacity trigger stays switched on,
--- so it checks every row loaded here.
+-- The capacity trigger stays on, so it checks every row loaded here.
 INSERT INTO class_booking (booking_id, member_id, class_session_id, booked_at, plan_id)
 OVERRIDING SYSTEM VALUE
 SELECT source_booking_id, member_id, class_session_id, NULL, plan_at_class
@@ -317,14 +273,10 @@ FROM staging.booking_resolved
 WHERE place_no <= class_capacity
 ORDER BY source_booking_id;
 
--- New bookings continue numbering after the highest SOURCE id, so a new
--- booking never reuses the id of a spreadsheet row that was not loaded (R6).
+-- Continue after the highest source id so a skipped row's id is never reused.
 SELECT setval(pg_get_serial_sequence('akoma.class_booking', 'booking_id'),
               (SELECT max(source_booking_id) FROM staging.booking));
 
--- ---------------------------------------------------------------------
--- 7. Record what was not loaded, and why
--- ---------------------------------------------------------------------
 INSERT INTO staging.rejected_booking
 SELECT source_booking_id, member_email, class_name, class_datetime::text,
        'Duplicate of booking ' || first_booking_id || ' (same member, same session)'
@@ -337,7 +289,6 @@ FROM staging.booking_resolved
 WHERE place_no > class_capacity
 ORDER BY 1;
 
--- Every source row is either loaded or explained.
 DO $$
 BEGIN
     IF (SELECT count(*) FROM akoma.class_booking) + (SELECT count(*) FROM staging.rejected_booking)
@@ -352,7 +303,6 @@ DROP TABLE staging.raw_booking, staging.raw_plan, staging.raw_plan_change;
 
 COMMIT;
 
--- Summary
 SELECT 'members' AS loaded, count(*) FROM akoma.member
 UNION ALL SELECT 'class sessions', count(*) FROM akoma.class_session
 UNION ALL SELECT 'bookings', count(*) FROM akoma.class_booking
