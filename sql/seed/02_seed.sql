@@ -295,6 +295,17 @@ BEGIN
     END IF;
 END $$;
 
+-- Test fixtures, not from the CSVs: the data has no empty session and no
+-- member who never booked, which questions 1 and 3 must both report.
+INSERT INTO class_session (class_type_id, class_datetime, class_capacity, trainer_id)
+SELECT ct.class_type_id, '2025-02-27 18:00', 10, t.trainer_id
+FROM class_type ct, trainer t
+WHERE ct.class_name = 'HIIT' AND t.trainer_name = 'Daniel K.';
+
+INSERT INTO member (member_name, member_email, member_phone, current_plan)
+SELECT 'Kwesi Ofori', 'kwesi.o@example.com', '0244556677', plan_id
+FROM plan WHERE plan_name = 'PAY_AS_YOU_GO';
+
 -- The raw rows repeat every member's health notes; member keeps the only copy.
 DROP VIEW  staging.booking_resolved, staging.booking_linked, staging.booking, staging.staff;
 DROP TABLE staging.raw_booking, staging.raw_plan, staging.raw_plan_change;
