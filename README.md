@@ -26,6 +26,19 @@ Then connect with any client (psql, IntelliJ's database tool, DBeaver) to
 `localhost:5432`, user `postgres`, password `lab`. Load the CSV files with your
 client's import tool or with `\copy` in psql.
 
+## Building the database
+
+With the container from the step above running, from the repository root:
+
+```bash
+docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/schema/01_schema.sql
+docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/seed/02_seed.sql
+```
+
+The schema creates the `akoma` schema; running it again drops and rebuilds it.
+The seed empties the `akoma` tables before loading, so it is safe to run again.
+Rows the seed refused are listed in `staging.rejected_booking`.
+
 ## What you hand in
 
 See the lab brief for the full list. In short:

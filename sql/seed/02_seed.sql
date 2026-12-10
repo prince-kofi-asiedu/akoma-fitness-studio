@@ -1,7 +1,5 @@
 -- Akoma Fitness Studio seed: loads the three CSV files, embedded below as raw rows.
 -- Safe to re-run: it empties the akoma tables first.
---
---   psql -d akoma -v ON_ERROR_STOP=1 -f 02_seed.sql
 
 BEGIN;
 

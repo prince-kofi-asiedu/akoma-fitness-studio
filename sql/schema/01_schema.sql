@@ -1,13 +1,5 @@
 -- Akoma Fitness Studio schema, PostgreSQL 17.
---
---   CREATE DATABASE akoma
---       TEMPLATE template0
---       ENCODING 'UTF8'
---       LOCALE_PROVIDER builtin
---       BUILTIN_LOCALE 'C.UTF-8';
---
---   psql -d akoma -v ON_ERROR_STOP=1 -f 01_schema.sql
---
+
 -- Every foreign key is ON DELETE RESTRICT. Bookings, plan changes and the
 -- history tables are the studio's audit record, so deleting anything they
 -- point at is refused, never cascaded.
