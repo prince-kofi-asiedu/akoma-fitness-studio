@@ -20,11 +20,11 @@ data lives this way.
 The lab uses **PostgreSQL**. The quickest setup is Docker:
 
 ```bash
-docker run --name labdb -e POSTGRES_PASSWORD=lab -p 5432:5432 -d postgres:17
+docker run --name labdb -e POSTGRES_PASSWORD=<your-password> -p 5432:5432 -d postgres:17
 ```
 
-Then connect with any client (psql, IntelliJ's database tool, DBeaver) to
-`localhost:5432`, user `postgres`, password `lab`. Load the CSV files with your
+Replace `<your-password>` with a password of your own. Then connect with any client (psql,
+IntelliJ's database tool, DBeaver) to `localhost:5432` as user `postgres` with that password. Load the CSV files with your
 client's import tool or with `\copy` in psql.
 
 ## Building the database
@@ -48,6 +48,44 @@ the same way, for example:
 ```bash
 docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/queries/q1_class_fill_february.sql
 ```
+
+## Java data access
+
+`java/` is a Maven project (Java 21) with a JDBC data-access layer for plans and members. Each
+entity has a repository interface (`PlanRepository`, `MemberRepository`) and a JDBC
+implementation. Both run their prepared statements, with `?` parameters, through
+`JdbcStatements`, which closes every connection, statement and result set with
+try-with-resources. A failed statement is rethrown as a `DataAccessException` that names the
+operation and keeps the PostgreSQL error as its cause.
+
+`update` replaces the row only. It does not add a `plan_history` or `member_plan_changes` row,
+because those rows need the employee who made the change and the CRUD methods do not take one.
+
+Run the tests (Docker must be running; they start their own PostgreSQL 17 container and rebuild
+the schema before each test):
+
+```bash
+mvn -f java/pom.xml verify
+```
+
+The build fails if line or branch coverage drops below 100%, as the AmaliTech standard requires.
+`Main` is excluded because it reads the real `.env`. The report is written to
+`java/target/site/jacoco/index.html`.
+
+Run the demo from the repository root against the database built above. The connection settings
+come from `.env`, which is not committed. Copy the example first:
+
+```bash
+cp .env.example .env
+mvn -f java/pom.xml -q compile exec:java
+```
+
+It creates a plan and a member, reads, updates and lists them, shows the database refusing to
+delete the plan while the member uses it, and then deletes both, so it can run again.
+Environment variables named `AKOMA_DB_URL`, `AKOMA_DB_USER` and `AKOMA_DB_PASSWORD` override
+the values in `.env`.
+
+The Java code uses 4-space indentation.
 
 ## Ambiguity log
 
