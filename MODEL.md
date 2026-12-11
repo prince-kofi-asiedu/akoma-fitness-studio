@@ -37,6 +37,7 @@ erDiagram
         text member_phone
         integer current_plan FK
         text member_notes
+        uuid pseudonym
     }
 
     class_booking {
@@ -127,3 +128,8 @@ erDiagram
     role ||--o{ employee_history : "appears in"
     employee |o--o{ employee_history : "records"
 ```
+
+`member.pseudonym` is added by `sql/schema/03_pseudonymised_analytics.sql`. It is a random code,
+unique per member, that the database fills in for every member. The `akoma_analytics` views
+(`member`, `session`, `booking`) show the same facts as the tables above, with each member shown
+only as this code and no names, contact details or notes.
