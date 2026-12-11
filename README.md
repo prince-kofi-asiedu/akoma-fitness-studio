@@ -68,7 +68,7 @@ docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/queries/q1_class_
 |---|---|---|
 | `PlanRepository`, `MemberRepository` | `plan`, `member` | Interfaces for create, read (by id and all), update and delete. |
 | `JdbcPlanRepository`, `JdbcMemberRepository` | `plan`, `member` | JDBC implementations. Every value is bound as a `?` parameter. |
-| `JdbcStatements` | `persistence` | Runs each statement and closes the connection, statement and result set with try-with-resources. |
+| `JdbcStatements` | `persistence` | Runs each statement and closes the connection, statement and result set with try-with-resources. Stops any statement that runs longer than 5 seconds. |
 | `DataAccessException` | `persistence` | Thrown when a statement fails. Names the operation and keeps the PostgreSQL error as its cause. |
 | `DatabaseConfig` | `persistence` | Reads the connection settings and hides the password in `toString`. |
 | `AkomaDemo` | `com.amalitech.akoma` | The walkthrough: create, read, list, update, a refused delete, then clean-up. |
