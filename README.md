@@ -40,6 +40,15 @@ The schema creates the `akoma` schema; running it again drops and rebuilds it.
 The seed empties the `akoma` tables before loading, so it is safe to run again.
 Rows the seed refused are listed in `staging.rejected_booking`.
 
+## Running the queries
+
+Each file in `sql/queries/` answers one question in `BUSINESS_QUESTIONS.md`. Run one
+the same way, for example:
+
+```bash
+docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/queries/q1_class_fill_february.sql
+```
+
 ## Ambiguity log
 
 Ambiguities found in the gym booking data and the decisions taken to resolve them.
