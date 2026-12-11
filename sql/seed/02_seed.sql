@@ -11,24 +11,24 @@ TRUNCATE class_booking, class_session, class_type, trainer,
          employee_history, employee, role
 RESTART IDENTITY CASCADE;
 
-DROP SCHEMA IF EXISTS staging CASCADE;
-CREATE SCHEMA staging;
+DROP SCHEMA IF EXISTS scratch CASCADE;
+CREATE SCHEMA scratch;
 
-CREATE TABLE staging.raw_booking (
+CREATE TABLE scratch.raw_booking (
     booking_id text, member_name text, member_email text, member_phone text,
     current_plan text, class_name text, trainer text, class_capacity text,
     class_datetime text, member_notes text
 );
-CREATE TABLE staging.raw_plan (plan text, price_ghs text, billing text);
-CREATE TABLE staging.raw_plan_change (
+CREATE TABLE scratch.raw_plan (plan text, price_ghs text, billing text);
+CREATE TABLE scratch.raw_plan_change (
     member_email text, old_plan text, new_plan text, changed_on text, changed_by text
 );
-CREATE TABLE staging.rejected_booking (
+CREATE TABLE scratch.rejected_booking (
     source_booking_id integer, member_email text, class_name text,
     class_datetime text, reason text
 );
 
-INSERT INTO staging.raw_booking (booking_id, member_name, member_email, member_phone, current_plan, class_name, trainer, class_capacity, class_datetime, member_notes) VALUES
+INSERT INTO scratch.raw_booking (booking_id, member_name, member_email, member_phone, current_plan, class_name, trainer, class_capacity, class_datetime, member_notes) VALUES
     ('1', 'Ama Darko', 'ama.d@example.com', '0244332211', 'MONTHLY', 'HIIT', 'Daniel K.', '10', '2025-02-03 07:00', NULL),
     ('2', 'Kwame Owusu', 'kwame.o@example.com', '0201234567', 'MONTHLY', 'HIIT', 'Daniel K.', '10', '2025-02-03 07:00', NULL),
     ('3', 'Akosua Mensah', 'akosua.m@example.com', '0244000111', 'MONTHLY', 'HIIT', 'Daniel K.', '10', '2025-02-03 07:00', 'Knee injury, avoid high-impact moves'),
@@ -125,17 +125,17 @@ INSERT INTO staging.raw_booking (booking_id, member_name, member_email, member_p
     ('94', 'Esi Quaye', 'esi.q@example.com', '0244880007', 'CLASS_PACK', 'Strength', 'Priscilla O.', '8', '2025-02-07 12:00', 'Asthma, keep inhaler nearby'),
     ('95', 'Kwame Owusu', 'KWAME.O@example.com', '0201234567', 'MONTHLY', 'Pilates', 'Comfort A.', '8', '2025-02-04 12:00', NULL);
 
-INSERT INTO staging.raw_plan (plan, price_ghs, billing) VALUES
+INSERT INTO scratch.raw_plan (plan, price_ghs, billing) VALUES
     ('MONTHLY', '200', 'per month'),
     ('CLASS_PACK', '180', 'per 10 classes'),
     ('PAY_AS_YOU_GO', '25', 'per class');
 
-INSERT INTO staging.raw_plan_change (member_email, old_plan, new_plan, changed_on, changed_by) VALUES
+INSERT INTO scratch.raw_plan_change (member_email, old_plan, new_plan, changed_on, changed_by) VALUES
     ('kwame.o@example.com', 'PAY_AS_YOU_GO', 'MONTHLY', '2025-02-10', 'Front desk (Esi)'),
     ('yaa.b@example.com', 'MONTHLY', 'CLASS_PACK', '2025-02-14', 'Owner'),
     ('akosua.m@example.com', 'CLASS_PACK', 'MONTHLY', '2025-01-25', 'Front desk (Esi)');
 
-CREATE VIEW staging.booking AS
+CREATE VIEW scratch.booking AS
 SELECT booking_id::integer              AS source_booking_id,
        btrim(member_name)               AS member_name,
        lower(btrim(member_email))       AS member_email,
@@ -146,65 +146,65 @@ SELECT booking_id::integer              AS source_booking_id,
        class_capacity::smallint         AS class_capacity,
        class_datetime::timestamptz      AS class_datetime,
        NULLIF(btrim(member_notes), '')  AS member_notes
-FROM staging.raw_booking;
+FROM scratch.raw_booking;
 
 -- Stop on conflicting member details or capacities instead of picking one silently.
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM staging.booking GROUP BY member_email
+    IF EXISTS (SELECT 1 FROM scratch.booking GROUP BY member_email
                HAVING count(DISTINCT (member_name, member_phone, current_plan,
                                       coalesce(member_notes, ''))) > 1) THEN
         RAISE EXCEPTION 'A member email has conflicting name/phone/plan/notes in the bookings file';
     END IF;
-    IF EXISTS (SELECT 1 FROM staging.booking GROUP BY class_name, trainer, class_datetime
+    IF EXISTS (SELECT 1 FROM scratch.booking GROUP BY class_name, trainer, class_datetime
                HAVING count(DISTINCT class_capacity) > 1) THEN
         RAISE EXCEPTION 'A class session has conflicting capacities in the bookings file';
     END IF;
 END $$;
 
-CREATE VIEW staging.staff AS
+CREATE VIEW scratch.staff AS
 SELECT DISTINCT
        btrim(changed_by)                                              AS label,
        btrim(regexp_replace(changed_by, '\s*\(.*\)\s*$', ''))         AS role_title,
        coalesce(btrim(substring(changed_by from '\(([^)]*)\)')),
                 btrim(changed_by) || ' (name not recorded)')          AS employee_name
-FROM staging.raw_plan_change;
+FROM scratch.raw_plan_change;
 
 INSERT INTO role (title)
-SELECT DISTINCT role_title FROM staging.staff ORDER BY role_title;
+SELECT DISTINCT role_title FROM scratch.staff ORDER BY role_title;
 
 INSERT INTO employee (role_id, employee_name)
 SELECT r.role_id, s.employee_name
-FROM staging.staff s JOIN role r ON r.title = s.role_title
+FROM scratch.staff s JOIN role r ON r.title = s.role_title
 ORDER BY s.employee_name;
 
 -- plan_history stays empty: plans.csv gives no date the prices started.
 
 INSERT INTO plan (plan_name, price_ghs, billing)
 SELECT btrim(plan), price_ghs::numeric(10,2), btrim(billing)
-FROM staging.raw_plan
+FROM scratch.raw_plan
 ORDER BY price_ghs::numeric DESC;
 
 INSERT INTO member (member_name, member_email, member_phone, current_plan, member_notes)
 SELECT DISTINCT ON (b.member_email)
        b.member_name, b.member_email, b.member_phone, p.plan_id, b.member_notes
-FROM staging.booking b
+FROM scratch.booking b
 JOIN plan p ON p.plan_name = b.current_plan
 ORDER BY b.member_email, b.source_booking_id;
 
 INSERT INTO member_plan_changes (member_id, old_plan, new_plan, changed_on, changed_by)
 SELECT m.member_id, po.plan_id, pn.plan_id, c.changed_on::date, e.employee_id
-FROM staging.raw_plan_change c
+FROM scratch.raw_plan_change c
 JOIN member   m  ON m.member_email = lower(btrim(c.member_email))
 JOIN plan     po ON po.plan_name   = btrim(c.old_plan)
 JOIN plan     pn ON pn.plan_name   = btrim(c.new_plan)
-JOIN staging.staff s ON s.label    = btrim(c.changed_by)
+JOIN scratch.staff s ON s.label    = btrim(c.changed_by)
 JOIN employee e  ON e.employee_name = s.employee_name
 ORDER BY c.changed_on::date;
 
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM member_plan_changes) <> (SELECT count(*) FROM staging.raw_plan_change) THEN
+    IF (SELECT count(*) FROM member_plan_changes) <> (SELECT count(*) FROM scratch.raw_plan_change) THEN
         RAISE EXCEPTION 'Some rows of plan_changes.csv did not match a member, plan or employee';
     END IF;
 END $$;
@@ -218,24 +218,24 @@ GROUP BY e.employee_id, e.role_id
 ORDER BY e.employee_id;
 
 INSERT INTO trainer (trainer_name)
-SELECT DISTINCT trainer FROM staging.booking ORDER BY trainer;
+SELECT DISTINCT trainer FROM scratch.booking ORDER BY trainer;
 
 INSERT INTO class_type (class_name)
-SELECT DISTINCT class_name FROM staging.booking ORDER BY class_name;
+SELECT DISTINCT class_name FROM scratch.booking ORDER BY class_name;
 
 INSERT INTO class_session (class_type_id, class_datetime, class_capacity, trainer_id)
 SELECT DISTINCT ct.class_type_id, b.class_datetime, b.class_capacity, t.trainer_id
-FROM staging.booking b
+FROM scratch.booking b
 JOIN class_type ct ON ct.class_name   = b.class_name
 JOIN trainer    t  ON t.trainer_name  = b.trainer
 ORDER BY b.class_datetime;
 
-CREATE VIEW staging.booking_linked AS
+CREATE VIEW scratch.booking_linked AS
 SELECT b.source_booking_id, b.member_email, b.class_name, b.class_datetime,
        m.member_id, m.current_plan, s.class_session_id, s.class_capacity,
        row_number() OVER w                     AS copy_no,
        first_value(b.source_booking_id) OVER w AS first_booking_id
-FROM staging.booking b
+FROM scratch.booking b
 JOIN member        m  ON m.member_email   = b.member_email
 JOIN class_type    ct ON ct.class_name    = b.class_name
 JOIN trainer       t  ON t.trainer_name   = b.trainer
@@ -244,7 +244,7 @@ JOIN class_session s  ON s.class_type_id  = ct.class_type_id
                      AND s.class_datetime = b.class_datetime
 WINDOW w AS (PARTITION BY m.member_id, s.class_session_id ORDER BY b.source_booking_id);
 
-CREATE VIEW staging.booking_resolved AS
+CREATE VIEW scratch.booking_resolved AS
 SELECT l.*,
        -- first come, first served by source booking id
        row_number() OVER (PARTITION BY l.class_session_id
@@ -260,37 +260,37 @@ SELECT l.*,
                AND c.changed_on > l.class_datetime::date
              ORDER BY c.changed_on ASC LIMIT 1),
            l.current_plan) AS plan_at_class
-FROM staging.booking_linked l
+FROM scratch.booking_linked l
 WHERE l.copy_no = 1;
 
 -- The capacity trigger stays on, so it checks every row loaded here.
 INSERT INTO class_booking (booking_id, member_id, class_session_id, booked_at, plan_id)
 OVERRIDING SYSTEM VALUE
 SELECT source_booking_id, member_id, class_session_id, NULL, plan_at_class
-FROM staging.booking_resolved
+FROM scratch.booking_resolved
 WHERE place_no <= class_capacity
 ORDER BY source_booking_id;
 
 -- Continue after the highest source id so a skipped row's id is never reused.
 SELECT setval(pg_get_serial_sequence('akoma.class_booking', 'booking_id'),
-              (SELECT max(source_booking_id) FROM staging.booking));
+              (SELECT max(source_booking_id) FROM scratch.booking));
 
-INSERT INTO staging.rejected_booking
+INSERT INTO scratch.rejected_booking
 SELECT source_booking_id, member_email, class_name, class_datetime::text,
        'Duplicate of booking ' || first_booking_id || ' (same member, same session)'
-FROM staging.booking_linked
+FROM scratch.booking_linked
 WHERE copy_no > 1
 UNION ALL
 SELECT source_booking_id, member_email, class_name, class_datetime::text,
        'Session full: place ' || place_no || ' of ' || class_capacity
-FROM staging.booking_resolved
+FROM scratch.booking_resolved
 WHERE place_no > class_capacity
 ORDER BY 1;
 
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM akoma.class_booking) + (SELECT count(*) FROM staging.rejected_booking)
-       <> (SELECT count(*) FROM staging.raw_booking) THEN
+    IF (SELECT count(*) FROM akoma.class_booking) + (SELECT count(*) FROM scratch.rejected_booking)
+       <> (SELECT count(*) FROM scratch.raw_booking) THEN
         RAISE EXCEPTION 'Booking counts do not add up';
     END IF;
 END $$;
@@ -307,8 +307,8 @@ SELECT 'Kwesi Ofori', 'kwesi.o@example.com', '0244556677', plan_id
 FROM plan WHERE plan_name = 'PAY_AS_YOU_GO';
 
 -- The raw rows repeat every member's health notes; member keeps the only copy.
-DROP VIEW  staging.booking_resolved, staging.booking_linked, staging.booking, staging.staff;
-DROP TABLE staging.raw_booking, staging.raw_plan, staging.raw_plan_change;
+DROP VIEW  scratch.booking_resolved, scratch.booking_linked, scratch.booking, scratch.staff;
+DROP TABLE scratch.raw_booking, scratch.raw_plan, scratch.raw_plan_change;
 
 COMMIT;
 
@@ -316,6 +316,6 @@ SELECT 'members' AS loaded, count(*) FROM akoma.member
 UNION ALL SELECT 'class sessions', count(*) FROM akoma.class_session
 UNION ALL SELECT 'bookings', count(*) FROM akoma.class_booking
 UNION ALL SELECT 'plan changes', count(*) FROM akoma.member_plan_changes
-UNION ALL SELECT 'bookings NOT loaded', count(*) FROM staging.rejected_booking;
+UNION ALL SELECT 'bookings NOT loaded', count(*) FROM scratch.rejected_booking;
 
-SELECT * FROM staging.rejected_booking ORDER BY source_booking_id;
+SELECT * FROM scratch.rejected_booking ORDER BY source_booking_id;
