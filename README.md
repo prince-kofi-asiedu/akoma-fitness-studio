@@ -1,148 +1,226 @@
-# Akoma Fitness Studio: Data and Business Questions
+# Akoma Fitness Studio
 
-A PostgreSQL database for Akoma Fitness Studio, the SQL that answers its business
-questions, and a Java data-access layer over JDBC.
+## What this project is
 
-## What is in the repository
+Akoma Fitness Studio is a small gym. It has members, trainers, classes (Yoga, Pilates, Strength
+and so on), membership plans, and bookings, where a member books a place in a class.
 
-- `MODEL.md`: the data model and the reasoning behind each table.
-- `sql/schema/01_schema.sql`: the `akoma` schema, its constraints and the capacity trigger.
-- `sql/seed/02_seed.sql`: the rows of the three CSV exports, cleaned and loaded into the schema.
-- `sql/queries/`: one query per business question.
-- `java/`: create, read, update and delete for plans and members over JDBC, with a runnable
-  demo.
-- The [design rationale](#design-rationale) below: the modelling decisions, how the schema records
-  who changed a price or a booking, and where the member notes belong.
-- `AMBIGUITY.md` and the [ambiguity log](#ambiguity-log) below: each gap in the brief and the
-  decision taken.
+This project has three parts:
 
-You need Docker to run the database. The Java layer also needs Java 21 and Maven.
+- A **database** (PostgreSQL) that stores all of that in tidy tables.
+- **SQL queries** that answer the five questions the owner asked, such as "How full was each
+  class last month?"
+- A small **Java program** that can add, read, change and delete plans and members in the
+  database.
 
-## What was initially given
+To run it you need Docker. To run the Java part you also need Java 21 and Maven.
 
-- `data/class_bookings.csv`, `data/plans.csv`, `data/plan_changes.csv`: today's records.
-- `BUSINESS_QUESTIONS.md`: the questions your database and SQL must answer, and the
-  rule it must enforce. Your schema and queries are checked against it.
+## What's in the folder
 
-The files were exports from how the business kept its records. They were messy on
-purpose, and reading them before designing anything showed what went wrong when the
-data lived this way.
+- `MODEL.md`: diagrams of the tables and how they connect.
+- `sql/schema/01_schema.sql`: builds the empty tables and the rules they must follow.
+- `sql/seed/02_seed.sql`: cleans the original spreadsheet data and loads it into the tables.
+- `sql/queries/`: one file per business question.
+- `sql/schema/03_pseudonymised_analytics.sql` and `sql/analytics/`: the extra feature we added
+  (see [the last section](#one-improvement-beyond-the-brief)).
+- `java/`: the Java program and its tests.
+- `AMBIGUITY.md`: every unclear point in the brief and what we decided.
+- `BUSINESS_QUESTIONS.md`: the owner's questions and the one rule the database must enforce.
+- `data/`: the three original spreadsheets.
 
-## Ambiguity log
+## What we started with
 
-Ambiguities found in the gym booking data and the decisions taken to resolve them.
+We got three spreadsheet files (CSV files): the bookings, the plans and their prices, and a log
+of members changing plans. They were messy on purpose. The same member's details were copied onto
+every booking, one class was overbooked, and one booking was entered twice. Reading the mess
+first showed us what the database had to fix.
 
-| # | Ambiguity | Evidence | Decision | Rationale |
-|---|---|---|---|---|
-| 1 | Can different trainers teach the same class type? | Each class type always has the same trainer in the data. | Allow it so cover trainers can be recorded. Put `trainer_id` on `class_session`. | Who taught a session is a fact about that session, and putting it there costs nothing even if every type keeps one trainer. |
-| 2 | Can capacity differ between sessions of the same type? | The data shows a fixed capacity for each type. | Allow it. Store `class_capacity` on `class_session`. | Capacity depends on the room and the day, and the overbooking rule is checked against each session. |
-| 3 | Is booking 95 a duplicate? | Same member, class and time as booking 6. Only the email's capital letters differ. | Treat it as a duplicate. Store emails in lowercase. Make (member, session) unique. Booking 95 is not loaded and is listed in `scratch.rejected_booking`. | One member cannot take one place twice. Lowercase emails stop the same mismatch coming back. |
-| 4 | Is overbooking allowed? | Strength, 7 Feb 12:00: 9 bookings (86 to 94) for 8 places. | Refuse it (see row 16). Booking 94 (Esi Quaye), the 9th, is not loaded and is listed in `scratch.rejected_booking`. | The brief says the database must refuse a booking past capacity. With no booking time in the source, booking ID order is the only guess at who booked last. The side table keeps a record of the rejection. |
-| 5 | Is `current_plan` the plan now or at booking time? | Kwame changed to MONTHLY on 10 Feb, but earlier bookings already say MONTHLY. | Treat `member.current_plan` as the plan now. Store the plan at booking time as a snapshot in `class_booking.plan_id`. The seed fills it from `plan_changes` by class date. | A disputed charge should read the plan recorded when the booking was made, not one recomputed later. |
-| 6 | What plan did a member start on? | Members with no plan changes have no history. | Use the `old_plan` of the member's next plan change. With no change on record, use `current_plan`. | A change log row says what the member was on before it. A member with no change has always been on their current plan. |
-| 7 | What time did a plan change happen? | `changed_on` has a date but no time. Kwame had a class at 12:00 on 10 Feb, the day he changed. | Keep `changed_on` as a date. A change takes effect from the start of that day, so Kwame's 10 Feb Yoga counts as MONTHLY. | The source has no time to load, and a made-up time would look real. A member normally changes plan before booking under it, so that same-day booking is billed on the new plan. |
-| 8 | Who is "Owner", and is "Esi" a member? | `changed_by` text; a member named Esi Quaye also exists | Model staff as employees, separate from members. "Front desk (Esi)" becomes employee Esi in role Front desk. "Owner" becomes employee "Owner (name not recorded)" in role Owner. | Nothing links the front-desk Esi to member Esi Quaye, so merging them would be a guess. Keeping the unknown owner as an employee row lets `changed_by` stay a foreign key. |
-| 9 | Is email a reliable member identifier? | `plan_changes` links to members by email | Use `member_id`. Keep email unique. | An email can change. A surrogate key keeps every foreign key stable, and the unique email still serves as the lookup key for the source files. |
-| 10 | Is a booking the same as attending? | No attendance data | Treat a booking as a booking only. Add an `attended` flag if attendance is needed. | The data cannot support attendance claims, and no business question asks about attendance. |
-| 11 | What does "last 30 days" or "last month" mean? | The data ends in Feb 2025. | Use the brief's reference date, 28 Feb 2025. "Last month" is February 2025. | The brief fixes today as 2025-02-28, so the answers do not depend on when the query runs. |
-| 12 | Do empty sessions and members who never booked exist? | The source only contains booked rows. | The design supports them. The seed adds one of each as a labelled test fixture: an unbooked HIIT session on 27 Feb 18:00 and a member who never booked (Kwesi Ofori). | Sessions and members are separate tables, so they can exist without bookings. Without the fixtures, a query that drops them (an INNER JOIN, or `count(*)` on a LEFT JOIN) would look correct on this data. |
-| 13 | How are class packs used up? | CLASS_PACK is "per 10 classes", with no counter or expiry. | Out of scope. | No business question needs a pack balance, and it can be derived later from bookings made on CLASS_PACK. |
-| 14 | What time zone are the times in? | `class_datetime` has no zone. | Assume local Ghana time (`Africa/Accra`). Store `timestamptz`. | Ghana uses GMT all year with no daylight saving, so the assumption cannot shift any times. |
-| 15 | Should health notes be protected? | Notes on injuries, asthma and pregnancy | Store them once on `member`. The seed drops its raw scratch rows after loading, so no second copy is left. Access is restricted with column GRANTs when the database roles are set up, which is outside this schema. | Repeating them on every booking spreads sensitive data. One copy is easier to restrict. |
-| 16 | How does the database refuse an overbooking? | The brief says it cannot be left to the application. | A BEFORE INSERT OR UPDATE trigger on `class_booking` writes to the session row (a no-op `UPDATE`), counts the session's bookings, and raises an error if the new row would exceed `class_capacity`. | A CHECK cannot see other rows. The write makes concurrent bookings for one session queue, and under REPEATABLE READ the later one fails, so two bookings cannot both take the last place. `SELECT ... FOR UPDATE` would not stop that under REPEATABLE READ. |
-| 17 | When was each booking made? | The bookings export has no booking time. | Load `booked_at` as NULL for historical rows. New bookings default to `now()`. | A made-up booking time would look like real evidence in a dispute. NULL marks it honestly as unknown. |
-| 18 | Can a plan's price or billing change, and what applied before? | `plans.csv` holds only today's prices, and question 4 is a disputed charge. | Add `plan_history`: one row per plan version, holding the name, price and billing in force from `changed_on`, with `changed_by`. The seed loads no rows, because `plans.csv` gives no date the prices started. | Overwriting `plan` would lose the price that applied on a booking's date. A made-up start date would look real, so the history starts with the first recorded change. |
-| 19 | Can a staff member's role change, and in what role did they record a change? | `changed_by` reads "Front desk (Esi)", so the role at that time is part of the audit fact. | Add `employee_history`: one row per role assignment, with `changed_on` and `changed_by`. The seed loads one row per employee, dated their first recorded plan change (Esi 25 Jan, Owner 14 Feb), with `changed_by` NULL. | The files give no date a role started, but they show each person acting in that role by their first change, so that date is evidence, not a guess. If Esi is promoted later, her 10 Feb plan change still shows she made it as front desk. |
-| 20 | Can the same record change twice in one day? | `changed_on` in `plan_changes` is a date with no time. | Allow at most one change per day: `UNIQUE (…, changed_on)` on `member_plan_changes`, `plan_history` and `employee_history`. | Two changes on the same day could not be put in order, so "which plan was a member on, on date D" would have two answers. |
-| 21 | Can a trainer run two sessions at the same time? | The data never shows it. | Refuse it: `UNIQUE (trainer_id, class_datetime)` on `class_session`. | One person cannot teach two rooms at once. |
+We also got a list of questions the database must answer, and one rule: **a class can never be
+booked past its capacity**, and the database itself must refuse it.
 
-## Setting up PostgreSQL
+## Ambiguity Log
 
-The lab uses **PostgreSQL**. The quickest setup is Docker:
+The brief and the data left some things unclear. Here is each one, what we decided and why. The
+numbers match the full log, with its evidence column, in [AMBIGUITY.md](AMBIGUITY.md).
 
-```bash
-docker run --name labdb -e POSTGRES_PASSWORD=<your-password> -p 5432:5432 -d postgres:17
-```
+**Classes and trainers**
 
-Replace `<your-password>` with a password of your own. Then you can connect with any client
-(psql, IntelliJ's database tool, DBeaver) to `localhost:5432` as user `postgres` with that
-password. The next step loads the data, so there is no need to import the CSV files by hand.
+- **1. Can two trainers teach the same kind of class?** Yes. The trainer is saved on each
+  session, so a cover trainer can be recorded.
+- **2. Can two sessions of the same class have different capacities?** Yes. Capacity is saved
+  on each session, because a room or a day can change it.
+- **21. Can a trainer teach two sessions at the same time?** No. The database refuses it,
+  because one person can't be in two rooms.
 
-## Building the database
+**Bookings**
 
-With the container from the step above running, from the repository root:
+- **3. Is booking 95 a copy of booking 6?** Yes. They're the same member, class and time, and
+  only the email's capital letters differ. We keep one, store every email in lowercase, and
+  allow one booking per member per session. Booking 95 is kept aside in a "rejected" list.
+- **4. Is overbooking allowed?** No. One Strength class had 9 bookings for 8 places. The 9th
+  booking (94, Esi Quaye) is refused and kept in the rejected list. The data has no booking
+  times, so the highest booking number is our best guess at who booked last.
+- **10. Does a booking mean the member came?** No. We only know they booked. Attendance could be
+  added later if needed.
+- **16. How does the database refuse an overbooking?** Before saving a booking, a small program
+  inside the database (a trigger) counts the bookings for that session. If the class is full,
+  it refuses. It also makes two people booking the last place at the same moment take turns, so
+  only one of them gets it.
+- **17. When was each booking made?** The old data doesn't say, so those bookings have no
+  booking time. We didn't invent one, because a made-up time could look like evidence in a
+  dispute. New bookings get the current time automatically.
 
-```bash
-docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/schema/01_schema.sql
-docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/seed/02_seed.sql
-```
+**Plans and prices**
 
-The schema creates the `akoma` schema; running it again drops and rebuilds it.
-The seed empties the `akoma` tables before loading, so it is safe to run again.
-Rows the seed refused are listed in `scratch.rejected_booking`.
+- **5. Is a member's plan "now" or "when they booked"?** Both are kept. The member has a current
+  plan, and each booking saves the plan the member was on that day. That matters when someone
+  disputes a charge.
+- **6. What plan did a member start on?** If they changed plan, it's the plan they changed from.
+  If they never changed, it's their current plan.
+- **7. What time did a plan change happen?** The log only has a date. We treat a change as
+  starting at the beginning of that day.
+- **13. How are class packs used up?** Out of scope. No question needs it, and it could be
+  worked out later from the bookings.
+- **18. Can a plan's price change?** Yes. A history table keeps every past price, so we can tell
+  what a plan cost on any date. It starts empty, because the data doesn't say when today's
+  prices began.
+- **20. Can something change twice in one day?** No, at most once per day. The log only has
+  dates, so two same-day changes couldn't be put in order.
 
-## Running the queries
+**People and staff**
 
-Each file in `sql/queries/` answers one question in `BUSINESS_QUESTIONS.md`. Run one
-the same way, for example:
+- **8. Who are "Owner" and "Front desk (Esi)"?** They're staff, stored apart from members.
+  Nothing proves front-desk Esi is the member Esi Quaye, so we don't merge them.
+- **9. Is email a good way to identify a member?** Not on its own, because emails change. Each
+  member gets a number (an id) that never changes. Emails still have to be unique.
+- **19. Can a staff member's role change?** Yes. A history table records each role, so old
+  changes still show the role the person had at the time.
 
-```bash
-docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/queries/q1_class_fill_february.sql
-```
+**Dates and times**
 
-## Java data access
+- **11. What do "last 30 days" and "last month" mean?** The brief says today is 28 Feb 2025, so
+  "last month" is February 2025.
+- **14. What time zone are the times in?** Ghana time. Ghana stays on GMT all year, so nothing
+  shifts.
 
-`java/` is a Maven project (Java 21) with a JDBC data-access layer for plans and members.
+**Test examples**
 
-| Class | Package | What it does |
-|---|---|---|
-| `PlanRepository`, `MemberRepository` | `plan`, `member` | Interfaces for create, read (by id and all), update and delete. |
-| `JdbcPlanRepository`, `JdbcMemberRepository` | `plan`, `member` | JDBC implementations. Every value is bound as a `?` parameter. |
-| `JdbcStatements` | `persistence` | Runs each statement and closes the connection, statement and result set with try-with-resources. Stops any statement that runs longer than 5 seconds. |
-| `DataAccessException` | `persistence` | Thrown when a statement fails. Names the operation and keeps the PostgreSQL error as its cause. |
-| `DatabaseConfig` | `persistence` | Reads the connection settings and hides the password in `toString`. |
-| `AkomaDemo` | `com.amalitech.akoma` | The walkthrough: create, read, list, update, a refused delete, then clean-up. |
-| `Main` | `com.amalitech.akoma` | Reads `.env` and runs `AkomaDemo`. |
+- **12. Can a class have no bookings, or a member never book?** Yes. We added one of each, an
+  empty HIIT session on 27 Feb at 18:00 and a member who never booked (Kwesi Ofori), so the
+  queries are tested on them.
 
-| Task | Command (from the repository root) | Notes |
-|---|---|---|
-| Run the tests | `mvn -f java/pom.xml verify` | Needs Docker. The tests start their own PostgreSQL 17 container and rebuild the schema before each test. |
-| Set up the connection | `cp .env.example .env` | Then set `AKOMA_DB_PASSWORD` to the password you chose for the container. `.env` is not committed. |
-| Run the demo | `mvn -f java/pom.xml -q compile exec:java` | Runs against the database built above, and deletes everything it creates so it can run again. |
+**Private health notes**
 
-| Setting | Meaning | Example value |
-|---|---|---|
-| `AKOMA_DB_URL` | JDBC URL of the database | `jdbc:postgresql://localhost:5432/postgres` |
-| `AKOMA_DB_USER` | Database user | `postgres` |
-| `AKOMA_DB_PASSWORD` | Database password | the one you chose |
+- **15. Should health notes be protected?** Yes. Notes about an injury, asthma and a pregnancy
+  are stored once, on the member, not copied onto every booking. The analyst account added in
+  the last section can't read them.
 
-Environment variables with these names override the values in `.env`.
+## Getting it running
 
-`update` replaces the row only. It does not add a `plan_history` or `member_plan_changes` row,
-because those rows need the employee who made the change and the CRUD methods do not take one.
+1. Start a PostgreSQL database in Docker. Pick your own password:
 
-The Java code uses 4-space indentation.
+   ```bash
+   docker run --name labdb -e POSTGRES_PASSWORD=<your-password> -p 5432:5432 -d postgres:17
+   ```
 
-## Design rationale
+2. Build the tables, load the data, and switch on the extra feature. Run these from the project
+   folder:
 
-### Modelling and normalization
+   ```bash
+   docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/schema/01_schema.sql
+   docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/seed/02_seed.sql
+   docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/schema/03_pseudonymised_analytics.sql
+   ```
 
-| Decision | Why |
+   All three are safe to run again. Running the first one again wipes and rebuilds the tables,
+   so run the other two after it.
+
+3. Answer a question. Each file in `sql/queries/` answers one question, for example:
+
+   ```bash
+   docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/queries/q1_class_fill_february.sql
+   ```
+
+## The Java part
+
+The `java/` folder holds a small program that adds, reads, changes and deletes plans and members.
+
+| Piece | What it does |
 |---|---|
-| Split the bookings export into `member`, `class_type`, `class_session`, `trainer` and `plan`. `class_booking` holds only keys (third normal form). | The export repeated the member, the class and the notes on every row. A fact stored many times can be changed in one row and missed in the others, so a member's email or a trainer's name now lives in exactly one place. |
-| Use generated integer keys, not emails or names. | An email or a name can change. A generated key never does, so no foreign key has to be updated when someone's details change. Emails stay unique so they still identify a member. |
-| Separate a class type from a session, and put trainer and capacity on the session. | A cover trainer or a smaller room applies to one session, not to every Yoga class. The capacity rule is checked per session, so capacity has to live there. |
-| Store the plan on each booking (`class_booking.plan_id`) as well as on the member. | `member.current_plan` only says what the plan is now. A disputed charge needs the plan in force when the booking was made, and recomputing it later could give a different answer. |
-| Keep plan prices and plan changes as history rows (`plan_history`, `member_plan_changes`). | Overwriting a price loses what a member was charged before. A row per change answers "which plan, at what price, on this date" for any date. |
-| Model staff as `employee` rows with a `role`, separate from members. | The source wrote "Front desk (Esi)" and "Owner" as free text. As rows, every "changed by" is a foreign key that has to point at a real person, and a role change does not rewrite past records. |
-| Enforce the rules in the database: one booking per member per session, a trigger that refuses overbooking, and `ON DELETE RESTRICT` on every foreign key. | The brief says overbooking cannot be left to the application. Rules in the schema hold for every client, including the Java layer and psql, and audit rows can never be deleted from under a booking. |
+| `PlanRepository`, `MemberRepository` | The list of things you can do with plans and members. |
+| `JdbcPlanRepository`, `JdbcMemberRepository` | Do those things in the database. Values are always sent separately from the SQL, which keeps it safe. |
+| `JdbcStatements` | Runs each SQL statement, always closes the connection afterwards, and stops anything that takes longer than 5 seconds. |
+| `DataAccessException` | The error you get when something fails. It says what was being done. |
+| `DatabaseConfig` | Reads the connection settings and hides the password when printed. |
+| `AkomaDemo` | A walkthrough: add, read, list, change, a delete the database refuses, then tidy up. |
+| `Main` | Starts the demo. |
 
-### Recording who changed a price or a booking, and when
+How to use it (from the project folder):
 
-Price changes need no schema change. A price change inserts a `plan_history` row with
-`changed_by` and `changed_on`, and updates `plan`.
+- **Run the tests:** `mvn -f java/pom.xml verify`. The tests start their own database in Docker.
+- **Set up the connection:** `cp .env.example .env`, then put your database password in
+  `AKOMA_DB_PASSWORD`.
+- **Run the demo:** `mvn -f java/pom.xml -q compile exec:java`. It deletes everything it creates,
+  so you can run it again.
 
-Booking changes need one new table. No existing table is altered, rebuilt or reloaded:
+The three settings are `AKOMA_DB_URL` (where the database is), `AKOMA_DB_USER` and
+`AKOMA_DB_PASSWORD`.
+
+One thing to know: changing a plan or member through Java changes the row only. It doesn't
+record who made the change, because the Java methods aren't told who that is.
+
+## Design Rationale
+
+**The tables.** The bookings spreadsheet was split into these tables, each holding one kind of
+thing:
+
+| Table | Holds | Example |
+|---|---|---|
+| `member` | One row per member: name, email, phone, current plan, notes | Kwame Owusu |
+| `trainer` | One row per trainer | the Yoga trainer |
+| `class_type` | One row per kind of class | Yoga, Pilates, Strength |
+| `class_session` | One row per scheduled class: type, date and time, trainer, capacity | Strength, 7 Feb, 12:00, 8 places |
+| `class_booking` | One row per booking: which member, which session, which plan | Kwame in Yoga on 10 Feb, on MONTHLY |
+| `plan` | One row per plan, with its price and billing | MONTHLY |
+| `member_plan_changes` | One row each time a member changes plan, with who made the change | Kwame, PAY_AS_YOU_GO to MONTHLY, 10 Feb |
+| `plan_history` | One row each time a plan's price or billing changes | (empty for now) |
+| `employee`, `role`, `employee_history` | Staff, their job titles, and when a job title changed | Esi, Front desk |
+
+**The decisions behind them:**
+
+- **Each fact is stored once.** The spreadsheet copied a member's name, email, phone and notes
+  onto every one of their bookings. Copies drift apart: bookings 6 and 95 were the same booking,
+  with the email typed in different capital letters. Now the email lives only on the `member`
+  row, and a booking just points to that row.
+- **Rows are linked by id numbers, not by emails or names.** Every table gives each row a number
+  that never changes, such as `member_id`. The plan-change log linked members by email, but an
+  email can change. If a member changes their email now, only one row changes and every booking
+  still points to the right person.
+- **A class type is separate from a session.** "Yoga" is a class type. "Yoga on 10 Feb at 12:00"
+  is a session. The trainer and the number of places are stored on the session, so a cover
+  trainer or a smaller room can apply to one session without changing every Yoga class. The
+  overbooking rule counts places per session, so capacity has to live there.
+- **Each booking saves the plan the member was on.** Kwame's current plan is MONTHLY, but he was
+  on PAY_AS_YOU_GO before 10 Feb. If he disputes a charge from before 10 Feb, the booking itself shows
+  which plan applied. The answer doesn't depend on working it out again later.
+- **History is added, never overwritten.** When a member changes plan, a new row goes into
+  `member_plan_changes` and the old rows stay. When a price changes, a new row goes into
+  `plan_history`. That's how question 5 ("which plan was Yaa on, on 1 Feb?") can be answered for
+  any date.
+- **Staff are stored apart from members.** The spreadsheet wrote "Front desk (Esi)" and "Owner"
+  as plain text. Now each is an `employee` row, and every change points to one, so a change can't
+  name someone who doesn't exist. A member named Esi Quaye also exists, but nothing shows she's
+  the same person as front-desk Esi, so they stay separate.
+- **The database enforces the rules itself.** A member can book a session only once. A trigger
+  refuses the booking that would overfill a class, which is what stopped the 9th booking for the
+  8-place Strength class on 7 Feb. Nothing can be deleted while a booking or a history row still
+  points to it. These rules hold whether the change comes from the Java program, from psql or
+  from anything else.
+
+**Recording who changed a price or a booking, and when.** Price changes already work. A change
+adds a `plan_history` row with the employee who made it (`changed_by`) and the date
+(`changed_on`), then updates the price on `plan`. To track bookings moved to another session, you
+add one new table. Nothing existing has to change:
 
 ```sql
 CREATE TABLE akoma.class_booking_history (
@@ -155,20 +233,81 @@ CREATE TABLE akoma.class_booking_history (
 );
 ```
 
-This works because the design already points every change at an `employee` and keeps history as
-rows, not columns, the same pattern as `member_plan_changes` and `plan_history`. `changed_at` is a
-timestamp rather than a date because a booking can be moved twice in one day.
+It saves the old session, the new session, when it happened and which employee did it. It uses
+a full date and time, not just a date, because a booking can be moved twice in one day.
 
-### Where the free-form notes belong
+**Where the member notes belong.** They stay in PostgreSQL, in the `member_notes` column. Six of
+the eleven members in the data have a note, each one short line, and three are health
+information: an injury, asthma and a pregnancy.
 
-Keep them in PostgreSQL, in the `member_notes` column. Six of the eleven members have a note, one
-short line each, and three of those notes are health information (an injury, asthma, a pregnancy).
+- A note belongs to one member and is read with that member, so a column on `member` is enough.
+  There's no join and no second system to keep in step.
+- Health information has to be protected. One column is one place to lock down, and it's backed
+  up with the rest of the member's record. A separate document database would be a second place
+  to secure.
+- A document database pays off when records are large, vary a lot in shape, or need heavy text
+  search. None of that is true here. If notes later need tags or dates, a `jsonb` column or a
+  `member_note` table in the same database can handle that first.
 
-- A note belongs to one member and is read with that member. A column needs no join and no second
-  system to keep in sync.
-- Health information needs access control. One column can be restricted with a column `GRANT`, and
-  it shares the backups and transactions of the rest of the member record. A document store would
-  be a second place to secure.
-- A document store pays off when records are large, vary in shape, or need full-text search at
-  scale. None of that is true here. If notes later gain structure, such as tags or dated entries, a
-  `jsonb` column or a `member_note` table in the same database handles it before a new store would.
+## One Improvement Beyond the Brief
+
+**What it is.** Pseudonymised analytics lets the business study its bookings without seeing
+who its members are. Each member gets a random code, like
+`3f2a9c1e-5b7d-4e21-9a0c-8d6f1b2e4c73`. An analyst sees the code instead of the member's name,
+email, phone or health notes. A member always keeps the same code, so the analyst can still
+count bookings, compare classes and spot members who stopped coming. Only the owner can turn a
+code back into a person.
+
+The analyst can answer questions 1 to 3 (how full classes were, which trainers are most booked,
+who stopped coming). Questions 4 and 5 are about one named member, so only the owner can answer
+them.
+
+**Why it's worth it.** The bookings are the studio's best source of insight into its customers.
+This feature lets the business use that insight, and share it, safely:
+
+- **See what customers want.** Which classes and times fill up, and which don't, so the studio
+  can add or drop sessions.
+- **Spot customers before they leave.** The analyst finds the codes of members who stopped
+  coming. The owner turns them into names and calls them.
+- **Understand how customers pay.** Which plans customers actually book on, to guide prices and
+  offers.
+- **Let more people help.** A marketer, consultant or trainer can study the data without seeing
+  anyone's personal details.
+- **Stay safe.** Ghana's Data Protection Act (2012) says to use only the personal data a job
+  needs, and treats health data as special. A leaked analyst file holds only codes.
+
+**How it works.**
+
+- A new column, `pseudonym`, on the member table holds each member's random code. New members
+  get one automatically.
+- Three views (saved queries) show members, sessions and bookings with the code in place of the
+  person. They live in their own area of the database, `akoma_analytics`.
+- An `akoma_analyst` account can read those three views and nothing else. It can't open the real
+  member table. The account can't log in by itself: you attach it to a real login.
+- The owner looks up who is behind a code with
+  `SELECT member_name, member_email FROM akoma.member WHERE pseudonym = '<code>';`
+- If an analyst leaves, the owner can give everyone new codes, so old files match no one:
+  `UPDATE akoma.member SET pseudonym = gen_random_uuid();`
+- Old bookings have no booking time (decision 17), so the analyst can only study booking times
+  for new bookings.
+
+**Trying it.**
+
+```bash
+docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/analytics/a1_lapsed_members_pseudonymised.sql
+```
+
+You'll see two lists. The first is what the analyst sees: the codes of members who stopped
+coming. The second is the owner turning those codes back into names, and it shows the same
+three people as question 3.
+
+To see the analyst being blocked from the real member table:
+
+```bash
+docker exec -i labdb psql -U postgres -c "SET ROLE akoma_analyst; SELECT * FROM akoma.member;"
+# ERROR:  permission denied for schema akoma
+```
+
+Automatic tests check that the analyst can't open the member or booking tables, that no
+analyst view shows a name, email, phone or note, that the owner's lookup matches question 3,
+and that running the feature's file again keeps everyone's code.
