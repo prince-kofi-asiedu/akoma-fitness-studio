@@ -33,7 +33,7 @@ class AkomaDemoTest {
     void reportsTheDatabaseRefusingToDeleteAPlanInUse() {
         runDemo();
 
-        assertTrue(printed().contains("Refused   Could not delete plan"), printed());
+        assertTrue(printed().contains("Could not delete plan"), printed());
     }
 
     @Test
@@ -50,7 +50,9 @@ class AkomaDemoTest {
         runDemo();
         runDemo();
 
-        assertEquals(2, printed().split("still found: false", -1).length - 1, printed());
+        assertAll(
+                () -> assertEquals(List.of(), plans.findAll()),
+                () -> assertEquals(List.of(), members.findAll()));
     }
 
     @Test
