@@ -57,6 +57,13 @@ class JdbcMemberRepositoryTest {
     }
 
     @Test
+    void printingAMemberHidesTheHealthNotes() {
+        Member created = members.create(ama());
+
+        assertFalse(created.toString().contains("Knee injury"), created.toString());
+    }
+
+    @Test
     void findByIdIsEmptyForAnUnknownId() {
         assertEquals(Optional.empty(), members.findById(UNKNOWN_ID));
     }
