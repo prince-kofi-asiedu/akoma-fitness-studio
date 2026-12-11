@@ -1,9 +1,20 @@
 # Akoma Fitness Studio: Data and Business Questions
 
-A PostgreSQL database for Akoma Fitness Studio. The data model is in
-`MODEL.md`, the schema and seed data are in `sql/`, and the ambiguity log below
-records each gap in the brief and the decision taken. The schema itself refuses
-any booking that would put a class over its capacity.
+A PostgreSQL database for Akoma Fitness Studio, the SQL that answers its business
+questions, and a Java data-access layer over JDBC.
+
+## What is in the repository
+
+- `MODEL.md`: the data model and the reasoning behind each table.
+- `sql/schema/01_schema.sql`: the `akoma` schema, its constraints and the capacity trigger.
+- `sql/seed/02_seed.sql`: the rows of the three CSV exports, cleaned and loaded into the schema.
+- `sql/queries/`: one query per business question.
+- `java/`: create, read, update and delete for plans and members over JDBC, with a runnable
+  demo.
+- `AMBIGUITY.md` and the [ambiguity log](#ambiguity-log) below: each gap in the brief and the
+  decision taken.
+
+You need Docker to run the database. The Java layer also needs Java 21 and Maven.
 
 ## What was initially given
 
@@ -11,9 +22,9 @@ any booking that would put a class over its capacity.
 - `BUSINESS_QUESTIONS.md`: the questions your database and SQL must answer, and the
   rule it must enforce. Your schema and queries are checked against it.
 
-The files are exports from how the business keeps its records today. They are messy
-on purpose. Read them before you design anything: they show what goes wrong when the
-data lives this way.
+The files were exports from how the business kept its records. They were messy on
+purpose, and reading them before designing anything showed what went wrong when the
+data lived this way.
 
 ## Setting up PostgreSQL
 
@@ -23,9 +34,9 @@ The lab uses **PostgreSQL**. The quickest setup is Docker:
 docker run --name labdb -e POSTGRES_PASSWORD=<your-password> -p 5432:5432 -d postgres:17
 ```
 
-Replace `<your-password>` with a password of your own. Then connect with any client (psql,
-IntelliJ's database tool, DBeaver) to `localhost:5432` as user `postgres` with that password. Load the CSV files with your
-client's import tool or with `\copy` in psql.
+Replace `<your-password>` with a password of your own. Then you can connect with any client
+(psql, IntelliJ's database tool, DBeaver) to `localhost:5432` as user `postgres` with that
+password. The next step loads the data, so there is no need to import the CSV files by hand.
 
 ## Building the database
 
@@ -51,39 +62,34 @@ docker exec -i labdb psql -U postgres -v ON_ERROR_STOP=1 < sql/queries/q1_class_
 
 ## Java data access
 
-`java/` is a Maven project (Java 21) with a JDBC data-access layer for plans and members. Each
-entity has a repository interface (`PlanRepository`, `MemberRepository`) and a JDBC
-implementation. Both run their prepared statements, with `?` parameters, through
-`JdbcStatements`, which closes every connection, statement and result set with
-try-with-resources. A failed statement is rethrown as a `DataAccessException` that names the
-operation and keeps the PostgreSQL error as its cause.
+`java/` is a Maven project (Java 21) with a JDBC data-access layer for plans and members.
+
+| Class | Package | What it does |
+|---|---|---|
+| `PlanRepository`, `MemberRepository` | `plan`, `member` | Interfaces for create, read (by id and all), update and delete. |
+| `JdbcPlanRepository`, `JdbcMemberRepository` | `plan`, `member` | JDBC implementations. Every value is bound as a `?` parameter. |
+| `JdbcStatements` | `persistence` | Runs each statement and closes the connection, statement and result set with try-with-resources. |
+| `DataAccessException` | `persistence` | Thrown when a statement fails. Names the operation and keeps the PostgreSQL error as its cause. |
+| `DatabaseConfig` | `persistence` | Reads the connection settings and hides the password in `toString`. |
+| `AkomaDemo` | `com.amalitech.akoma` | The walkthrough: create, read, list, update, a refused delete, then clean-up. |
+| `Main` | `com.amalitech.akoma` | Reads `.env` and runs `AkomaDemo`. |
+
+| Task | Command (from the repository root) | Notes |
+|---|---|---|
+| Run the tests | `mvn -f java/pom.xml verify` | Needs Docker. The tests start their own PostgreSQL 17 container and rebuild the schema before each test. |
+| Set up the connection | `cp .env.example .env` | Then set `AKOMA_DB_PASSWORD` to the password you chose for the container. `.env` is not committed. |
+| Run the demo | `mvn -f java/pom.xml -q compile exec:java` | Runs against the database built above, and deletes everything it creates so it can run again. |
+
+| Setting | Meaning | Example value |
+|---|---|---|
+| `AKOMA_DB_URL` | JDBC URL of the database | `jdbc:postgresql://localhost:5432/postgres` |
+| `AKOMA_DB_USER` | Database user | `postgres` |
+| `AKOMA_DB_PASSWORD` | Database password | the one you chose |
+
+Environment variables with these names override the values in `.env`.
 
 `update` replaces the row only. It does not add a `plan_history` or `member_plan_changes` row,
 because those rows need the employee who made the change and the CRUD methods do not take one.
-
-Run the tests (Docker must be running; they start their own PostgreSQL 17 container and rebuild
-the schema before each test):
-
-```bash
-mvn -f java/pom.xml verify
-```
-
-The build fails if line or branch coverage drops below 100%, as the AmaliTech standard requires.
-`Main` is excluded because it reads the real `.env`. The report is written to
-`java/target/site/jacoco/index.html`.
-
-Run the demo from the repository root against the database built above. The connection settings
-come from `.env`, which is not committed. Copy the example first:
-
-```bash
-cp .env.example .env
-mvn -f java/pom.xml -q compile exec:java
-```
-
-It creates a plan and a member, reads, updates and lists them, shows the database refusing to
-delete the plan while the member uses it, and then deletes both, so it can run again.
-Environment variables named `AKOMA_DB_URL`, `AKOMA_DB_USER` and `AKOMA_DB_PASSWORD` override
-the values in `.env`.
 
 The Java code uses 4-space indentation.
 
